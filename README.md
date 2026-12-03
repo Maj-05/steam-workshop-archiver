@@ -64,7 +64,7 @@ node cli.mjs archive 3606098654 \
 
 ```bash
 export GITHUB_TOKEN=ghp_xxx        # Windows PowerShell: $env:GITHUB_TOKEN="ghp_xxx"
-node cli.mjs archive 3595527414 --slug duckov-kill-feedback --state archive --push
+node cli.mjs archive 3595527414 --slug duckov-kill-feedback --state archive --push --public
 ```
 
 会在你账号下创建公开仓库（带 MIT LICENSE），并上传全部文件。仓库描述用 ASCII，避免中文在 GitHub 列表页变成 `?????`。

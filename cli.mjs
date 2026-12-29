@@ -16,9 +16,9 @@
  *   --json             以 JSON 输出元数据
  */
 
-import { mkdir, writeFile, copyFile, readFile, readdir } from 'node:fs/promises'
-import { join, resolve, basename } from 'node:path'
-import { fetchWorkshop, downloadPreview, parseId } from './lib/fetch.mjs'
+import { mkdir, writeFile, copyFile, readFile, readdir, lstat, mkdtemp, rename, rm, constants } from 'node:fs/promises'
+import { join, resolve, dirname, sep } from 'node:path'
+import { fetchWorkshop, downloadPreview } from './lib/fetch.mjs'
 import { renderReadme, renderInfoIni, suggestSlug } from './lib/render.mjs'
 import { ensureRepo, putFile, currentUser } from './lib/github.mjs'
 
@@ -26,7 +26,9 @@ const [, , cmd, ...rest] = process.argv
 
 function arg(name, fallback = null) {
   const i = rest.indexOf(name)
-  return i >= 0 ? (rest[i + 1] ?? null) : fallback
+  if (i < 0) return fallback
+  if (!rest[i + 1] || rest[i + 1].startsWith('--')) throw new Error(name + ' 缺少参数')
+  return rest[i + 1]
 }
 function has(name) { return rest.includes(name) }
 
@@ -49,12 +51,36 @@ function usage() {
 
 const excluded = /^(?:\.git|\.svn|\.hg|\.ssh|\.aws|\.npmrc|\.pypirc|\.netrc|\.env(?:\..*)?|node_modules|obj|id_(?:rsa|ed25519).*|.*\.(?:pem|p12|pfx|key))$/i
 
-async function collectFiles(dir, prefix = '', output = null) {
+async function checkDirectory(dir, allowMissing = false) {
+  const parent = dirname(dir)
+  if (parent !== dir) await checkDirectory(parent, allowMissing)
+  try {
+    if (!(await lstat(dir)).isDirectory()) throw new Error('不能使用符号链接或非目录：' + dir)
+  } catch (err) {
+    if (!allowMissing || err.code !== 'ENOENT') throw err
+  }
+}
+
+async function checkOutput(out) {
+  await checkDirectory(out, true)
+  try {
+    if ((await readdir(out)).length) throw new Error('输出目录非空，请选择新目录：' + out)
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
+  }
+}
+
+function contains(parent, child) {
+  return join(child, sep).toLowerCase().startsWith(join(parent, sep).toLowerCase())
+}
+
+async function collectFiles(dir, prefix = '') {
   const out = []
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${e.name}` : e.name
-    if (excluded.test(e.name) || e.isSymbolicLink() || join(dir, e.name) === output) continue
-    if (e.isDirectory()) out.push(...await collectFiles(join(dir, e.name), rel, output))
+    if (excluded.test(e.name) || e.isSymbolicLink()) continue
+    if (/[\\:\x00-\x1f]|[. ]$/.test(e.name)) throw new Error('不安全的文件名：' + rel)
+    if (e.isDirectory()) out.push(...await collectFiles(join(dir, e.name), rel))
     else if (e.isFile()) out.push({ rel, abs: join(dir, e.name) })
   }
   return out
@@ -86,37 +112,53 @@ async function main() {
   const slug = arg('--slug') || suggestSlug(meta.title, meta.id)
   const state = arg('--state', 'unknown')
   const note = arg('--note', '')
-  const out = resolve(arg('--out') || join(process.cwd(), 'out', slug))
-
-  const manifest = new Set(['README.md', 'info.ini'])
-  await mkdir(join(out, 'assets'), { recursive: true })
-
-  // 预览图
-  if (meta.previewImage) {
-    const ext = meta.previewImage.match(/\.(jpe?g|png|webp|gif)(?:\?|$)/i)?.[1] || 'jpg'
-    const bytes = await downloadPreview(meta.previewImage, join(out, 'assets', `workshop-${meta.id}.${ext}`))
-    manifest.add(`assets/workshop-${meta.id}.${ext}`)
-    console.log(`✓ 预览图 ${bytes} bytes`)
+  if (!/^[a-z0-9_.-]+$/i.test(slug) || slug.endsWith('.')) throw new Error('无效的 --slug')
+  const out = resolve(arg('--out') || join('out', slug))
+  const source = arg('--source')
+  const src = source && resolve(source)
+  if (src) {
+    await checkDirectory(src)
+    if (contains(src, out) || contains(out, src)) throw new Error('源目录和输出目录不能相同或互相包含')
   }
+  await checkOutput(out)
+  const files = src ? await collectFiles(src) : []
+  const manifest = new Set(['README.md', 'info.ini'])
+  const uploads = new Map()
+  await mkdir(dirname(out), { recursive: true })
+  const stage = await mkdtemp(join(dirname(out), '.archive-'))
+  try {
+    await mkdir(join(stage, 'assets'), { recursive: true })
 
-  // README / info.ini
-  await writeFile(join(out, 'README.md'), renderReadme(meta, { slug, sourceState: state, note }), 'utf8')
-  await writeFile(join(out, 'info.ini'), renderInfoIni(meta, slug), 'utf8')
-  console.log(`✓ README.md / info.ini`)
+    // 预览图
+    if (meta.previewImage) {
+      const ext = meta.previewImage.match(/\.(jpe?g|png|webp|gif)(?:\?|$)/i)?.[1] || 'jpg'
+      const bytes = await downloadPreview(meta.previewImage, join(stage, 'assets', `workshop-${meta.id}.${ext}`))
+      manifest.add(`assets/workshop-${meta.id}.${ext}`)
+      console.log(`✓ 预览图 ${bytes} bytes`)
+    }
 
-  // 额外源码
-  const sourceDir = arg('--source')
-  if (sourceDir) {
-    if (resolve(sourceDir) === out) throw new Error('源目录和输出目录必须分开')
-    const files = await collectFiles(resolve(sourceDir), '', out)
+    // README / info.ini
+    await writeFile(join(stage, 'README.md'), renderReadme(meta, { slug, sourceState: state, note }), 'utf8')
+    await writeFile(join(stage, 'info.ini'), renderInfoIni(meta, slug), 'utf8')
+    console.log(`✓ README.md / info.ini`)
+
     for (const f of files) {
       if (manifest.has(f.rel)) continue
-      const dest = join(out, f.rel)
-      await mkdir(join(dest, '..'), { recursive: true })
-      await copyFile(f.abs, dest)
+      const dest = join(stage, f.rel)
+      await mkdir(dirname(dest), { recursive: true })
+      await copyFile(f.abs, dest, constants.COPYFILE_EXCL)
       manifest.add(f.rel)
     }
-    console.log(`✓ 复制 ${files.length} 个源文件`)
+
+    // 只读取本次生成的文件，避免推送期间重新打开可变的输出路径。
+    if (has('--push')) {
+      for (const rel of manifest) uploads.set(rel, await readFile(join(stage, rel)))
+    }
+    await checkOutput(out)
+    await rename(stage, out)
+  } catch (err) {
+    await rm(stage, { recursive: true, force: true })
+    throw err
   }
 
   // 推送
@@ -124,8 +166,7 @@ async function main() {
     console.log('待上传文件：\n' + [...manifest].join('\n'))
     const user = await currentUser()
     await ensureRepo(slug, `Steam Workshop ${meta.id} archive — ${meta.title.slice(0, 80)}`, has('--public'))
-    for (const rel of manifest) {
-      const buf = await readFile(join(out, rel))
+    for (const [rel, buf] of uploads) {
       await putFile(user.login, slug, rel, buf, `Archive workshop ${meta.id}: ${rel}`)
     }
     console.log(`✓ 已推送 https://github.com/${user.login}/${slug}`)

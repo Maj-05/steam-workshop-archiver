@@ -58,7 +58,9 @@ node cli.mjs archive 3606098654 \
   --source ../MapLevel-clean
 ```
 
-`--source` 目录里的文件会被复制到归档目录（自动跳过 `obj/` 编译中间产物）。
+`--source` 目录里的文件会被复制到归档目录。跳过内部符号链接、版本控制目录、`obj/`、`node_modules/` 和部分常见凭据文件。同名文件以工具生成的版本为准。
+
+输出请选择不存在的路径或空目录。源目录和输出目录不能相同、互相包含或经过符号链接。`--slug` 仅允许英文字母、数字、下划线、短横线和非末尾的点。工具先在同级临时目录构建，预览下载、格式检查或复制失败时清理临时目录。运行时请勿并发修改相关目录。
 
 ### 直接推送到 GitHub
 
@@ -67,12 +69,12 @@ export GITHUB_TOKEN=ghp_xxx        # Windows PowerShell: $env:GITHUB_TOKEN="ghp_
 node cli.mjs archive 3595527414 --slug duckov-kill-feedback --state archive --push --public
 ```
 
-会在你账号下创建公开仓库（带 MIT LICENSE），并上传全部文件。仓库描述用 ASCII，避免中文在 GitHub 列表页变成 `?????`。
+只有 `--push` 才会上传，默认创建私有仓库。示例中的 `--public` 允许创建或更新公开仓库。仅上传本次生成和复制的文件，远端同名文件可能被更新。过滤规则无法识别所有敏感内容，请先检查源目录。推送前会将本次文件读入内存，推送失败仍保留本地归档。
 
 ## 测试
 
 ```bash
-node --test tests/
+node --test
 ```
 
 ## 目录结构

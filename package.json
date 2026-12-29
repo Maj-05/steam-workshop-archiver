@@ -7,7 +7,7 @@
     "steam-archive": "./cli.mjs"
   },
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node --test",
     "info": "node cli.mjs info",
     "archive": "node cli.mjs archive"
   },

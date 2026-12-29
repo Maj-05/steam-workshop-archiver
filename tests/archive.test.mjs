@@ -40,6 +40,7 @@ test('discard failed builds and preserve empty output', t => {
   const args = ['--source', 'src', '--out', 'dest', '--push']
   assert.match(run(args, { FAIL_COPY: '1' }), /synthetic copy/)
   assert.match(run(args, { BAD_IMAGE: '1' }), /预览图/)
+  assert.match(run(args, { FAIL_RENAME: '1' }), /synthetic rename failure/)
   assert.deepEqual(readdirSync(path('dest')), [])
   assert.deepEqual(readdirSync(path('.')).sort(), ['dest', 'src'])
 })

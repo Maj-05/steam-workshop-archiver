@@ -16,7 +16,7 @@
  *   --json             以 JSON 输出元数据
  */
 
-import { mkdir, writeFile, copyFile, readFile, readdir, lstat, mkdtemp, rename, rm, constants } from 'node:fs/promises'
+import { mkdir, writeFile, copyFile, readFile, readdir, lstat, mkdtemp, rename, rm, rmdir, constants } from 'node:fs/promises'
 import { join, resolve, dirname, sep } from 'node:path'
 import { fetchWorkshop, downloadPreview } from './lib/fetch.mjs'
 import { renderReadme, renderInfoIni, suggestSlug } from './lib/render.mjs'
@@ -65,8 +65,28 @@ async function checkOutput(out) {
   await checkDirectory(out, true)
   try {
     if ((await readdir(out)).length) throw new Error('输出目录非空，请选择新目录：' + out)
+    return true
   } catch (err) {
     if (err.code !== 'ENOENT') throw err
+    return false
+  }
+}
+
+async function publishArchive(stage, out) {
+  const exists = await checkOutput(out)
+  if (!exists || process.platform !== 'win32') return rename(stage, out)
+
+  // Windows 不能用 rename 替换空目录。非递归 rmdir 在目录出现内容时会拒绝删除。
+  await rmdir(out)
+  try {
+    await rename(stage, out)
+  } catch (err) {
+    try {
+      await mkdir(out)
+    } catch (restoreError) {
+      if (restoreError.code !== 'EEXIST') throw restoreError
+    }
+    throw err
   }
 }
 
@@ -154,8 +174,7 @@ async function main() {
     if (has('--push')) {
       for (const rel of manifest) uploads.set(rel, await readFile(join(stage, rel)))
     }
-    await checkOutput(out)
-    await rename(stage, out)
+    await publishArchive(stage, out)
   } catch (err) {
     await rm(stage, { recursive: true, force: true })
     throw err

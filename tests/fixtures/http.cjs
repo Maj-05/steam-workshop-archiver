@@ -13,3 +13,7 @@ global.fetch = async (url, options = {}) => {
   fs.appendFileSync('requests', JSON.stringify([options.method || 'GET', decodeURIComponent(url), JSON.parse(options.body || '{}')]) + '\n')
   return Response.json({ login: 'fixture', private: true })
 }
+if (process.env.FAIL_RENAME) {
+  fs.promises.rename = async () => { throw Error('synthetic rename failure') }
+  syncBuiltinESMExports()
+}

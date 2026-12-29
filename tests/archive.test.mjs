@@ -68,3 +68,41 @@ test('explicit push uses only this build and remains private by default', t => {
   assert.deepEqual(puts.map(([, url]) => url.split('/contents/')[1]).sort(), ['README.md', 'info.ini', 'mod.dll', 'sub/file'])
   assert.notEqual(readFileSync(path('dest/README.md'), 'utf8'), 'original')
 })
+
+test('archive Chinese paths with spaces and clean up failures', t => {
+  const { path, run } = fixture(t)
+  mkdirSync(path('中文 源'))
+  writeFileSync(path('中文 源/文件 名.txt'), '内容')
+  const args = ['--source', '中文 源', '--out', '中文 输出']
+  for (const env of [{ FAIL_COPY: '1' }, { BAD_IMAGE: '1' }]) {
+    run(args, env)
+    assert.deepEqual(readdirSync(path('.')).sort(), ['src', '中文 源'])
+  }
+  run(args, {}, 0)
+  assert.equal(readFileSync(path('中文 输出/文件 名.txt'), 'utf8'), '内容')
+})
+
+if (process.platform === 'win32') {
+  test('Windows case aliases cannot overlap the source or replace an archive', t => {
+    const { path, run } = fixture(t)
+    assert.equal(readFileSync(path('SRC/MOD.DLL'), 'utf8'), 'fixture')
+    for (const out of ['SRC', 'SrC/子 目录']) {
+      assert.match(run(['--source', 'src', '--out', out]), /互相包含/)
+    }
+    assert.match(run(['--out', 'SRC']), /非空/)
+    assert.deepEqual(readdirSync(path('src')).sort(), ['README.md', 'mod.dll'])
+    assert.equal(readFileSync(path('src/README.md'), 'utf8'), 'original')
+  })
+
+  test('Windows junctions are rejected in roots and skipped inside source', t => {
+    const { path, run } = fixture(t)
+    mkdirSync(path('外部 目录'))
+    writeFileSync(path('外部 目录/marker'), 'original')
+    symlinkSync(path('外部 目录'), path('src/alias'), 'junction')
+    assert.match(run(['--source', 'src/alias', '--out', 'dest']), /符号链接/)
+    assert.match(run(['--out', 'src/alias/new']), /符号链接/)
+    run(['--source', 'src', '--out', 'dest'], {}, 0)
+    assert.deepEqual(readdirSync(path('dest')).sort(), ['README.md', 'assets', 'info.ini', 'mod.dll'])
+    assert.deepEqual(readdirSync(path('外部 目录')), ['marker'])
+  })
+}

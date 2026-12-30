@@ -107,3 +107,51 @@ if (process.platform === 'win32') {
     assert.deepEqual(readdirSync(path('外部 目录')), ['marker'])
   })
 }
+
+test('generated paths are checked before preview, copy or output creation', t => {
+  const { path, run } = fixture(t)
+  for (const [i, name] of ['readme.MD', 'INFO.ini', 'README.md/', 'info.ini/', 'assets', 'Assets/', 'assets/Workshop-123.png', 'assets/workshop-123.png/'].entries()) {
+    const src = 'case' + i
+    mkdirSync(path(src))
+    if (name.endsWith('/')) mkdirSync(path(join(src, name)), { recursive: true })
+    else {
+      if (name.includes('/')) mkdirSync(path(join(src, 'assets')))
+      writeFileSync(path(join(src, name)), 'original')
+    }
+    assert.match(run(['--source', src, '--out', 'new/out'], { BAD_IMAGE: '1', FAIL_COPY: '1' }), /路径冲突/, name)
+    if (!name.endsWith('/')) assert.equal(readFileSync(path(join(src, name)), 'utf8'), 'original')
+    assert.ok(!readdirSync(path('.')).includes('new'))
+  }
+})
+
+test('exact generated files keep precedence and assets can contain other files', t => {
+  const { path, run } = fixture(t)
+  writeFileSync(path('src/info.ini'), 'original')
+  mkdirSync(path('src/assets'))
+  writeFileSync(path('src/assets/extra'), 'other')
+  run(['--source', 'src', '--out', 'dest'], {}, 0)
+  for (const name of ['README.md', 'info.ini']) {
+    assert.equal(readFileSync(path('src/' + name), 'utf8'), 'original')
+    assert.notEqual(readFileSync(path('dest/' + name), 'utf8'), 'original')
+  }
+  assert.equal(readFileSync(path('dest/assets/extra'), 'utf8'), 'other')
+})
+
+if (process.platform === 'linux') {
+  test('reject nonportable siblings and Windows device names on Linux', t => {
+    const { path, run } = fixture(t)
+    const cases = [['a', 'A'], ['Dir/', 'dir'], ['子/É', '子/e\u0301'], ['Ω/', 'ω/'], ['aux.txt'], ['LPT1.dll'], ['con/'], ['bad?name']]
+    mkdirSync(path('dest'))
+    for (const [i, names] of cases.entries()) {
+      const src = 'case' + i
+      mkdirSync(path(src + '/子'), { recursive: true })
+      for (const name of names) {
+        const file = path(join(src, name))
+        if (name.endsWith('/')) mkdirSync(file)
+        else writeFileSync(file, 'fixture')
+      }
+      assert.match(run(['--source', src, '--out', 'dest'], { FAIL_COPY: '1' }), /路径冲突|不安全的文件名/, names.join(','))
+      assert.deepEqual(readdirSync(path('dest')), [])
+    }
+  })
+}

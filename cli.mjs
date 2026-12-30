@@ -94,13 +94,34 @@ function contains(parent, child) {
   return join(child, sep).toLowerCase().startsWith(join(parent, sep).toLowerCase())
 }
 
-async function collectFiles(dir, prefix = '') {
+const deviceName = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i
+const portableKey = name => name.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC')
+
+async function collectFiles(dir, preview, prefix = '') {
+  // 每层独立检查文件和目录，预留工具生成的路径。
+  const names = new Map()
+  if (!prefix) {
+    for (const name of ['README.md', 'info.ini', 'assets']) names.set(portableKey(name), name)
+  } else if (prefix === 'assets' && preview) {
+    names.set(portableKey(preview), preview)
+  }
   const out = []
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${e.name}` : e.name
     if (excluded.test(e.name) || e.isSymbolicLink()) continue
-    if (/[\\:\x00-\x1f]|[. ]$/.test(e.name)) throw new Error('不安全的文件名：' + rel)
-    if (e.isDirectory()) out.push(...await collectFiles(join(dir, e.name), rel))
+    if (/[\\:<>"|?*\x00-\x1f]|[. ]$/.test(e.name) || deviceName.test(e.name)) {
+      throw new Error('不安全的文件名：' + rel)
+    }
+    const key = portableKey(e.name)
+    const existing = names.get(key)
+    if (existing) {
+      const sameType = rel === 'assets' ? e.isDirectory() : e.isFile()
+      if (existing !== e.name || !sameType) {
+        throw new Error('归档路径冲突：' + rel + ' 与 ' + existing)
+      }
+    }
+    names.set(key, e.name)
+    if (e.isDirectory()) out.push(...await collectFiles(join(dir, e.name), preview, rel))
     else if (e.isFile()) out.push({ rel, abs: join(dir, e.name) })
   }
   return out
@@ -141,7 +162,9 @@ async function main() {
     if (contains(src, out) || contains(out, src)) throw new Error('源目录和输出目录不能相同或互相包含')
   }
   await checkOutput(out)
-  const files = src ? await collectFiles(src) : []
+  const ext = meta.previewImage?.match(/\.(jpe?g|png|webp|gif)(?:\?|$)/i)?.[1] || 'jpg'
+  const preview = meta.previewImage ? `workshop-${meta.id}.${ext}` : null
+  const files = src ? await collectFiles(src, preview) : []
   const manifest = new Set(['README.md', 'info.ini'])
   const uploads = new Map()
   await mkdir(dirname(out), { recursive: true })
@@ -151,9 +174,8 @@ async function main() {
 
     // 预览图
     if (meta.previewImage) {
-      const ext = meta.previewImage.match(/\.(jpe?g|png|webp|gif)(?:\?|$)/i)?.[1] || 'jpg'
-      const bytes = await downloadPreview(meta.previewImage, join(stage, 'assets', `workshop-${meta.id}.${ext}`))
-      manifest.add(`assets/workshop-${meta.id}.${ext}`)
+      const bytes = await downloadPreview(meta.previewImage, join(stage, 'assets', preview))
+      manifest.add(`assets/${preview}`)
       console.log(`✓ 预览图 ${bytes} bytes`)
     }
 

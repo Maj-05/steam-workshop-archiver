@@ -155,3 +155,53 @@ if (process.platform === 'linux') {
     }
   })
 }
+
+function plan(path, args, expected = 0) {
+  const r = spawnSync(process.execPath, ['-r', local('fixtures/readonly.cjs'), local('../cli.mjs'), 'plan-source', ...args], {
+    cwd: path('.'), env: {}, encoding: 'utf8'
+  })
+  assert.equal(r.status, expected, r.stderr)
+  const output = r.stdout + r.stderr
+  assert.ok(!output.includes(path('.')))
+  assert.doesNotMatch(output, /DO_NOT_PRINT/)
+  return output
+}
+
+test('plan-source is offline, read-only and agrees with archive selection', t => {
+  const { path, run } = fixture(t)
+  mkdirSync(path('src/中文 目录'))
+  mkdirSync(path('src/obj'))
+  for (const entry of ['中文 目录/config.json', 'info.ini', '.env.local', 'obj/hidden']) {
+    writeFileSync(path('src/' + entry), 'DO_NOT_PRINT')
+  }
+  symlinkSync(path('src/mod.dll'), path('src/link'))
+  const output = plan(path, [path('src')])
+  assert.match(output, /包括 "中文 目录\/config.json".*敏感/)
+  assert.match(output, /包括 "mod.dll"/)
+  assert.match(output, /跳过 "README.md" 使用工具生成版/)
+  assert.match(output, /跳过 "info.ini" 使用工具生成版/)
+  assert.match(output, /跳过 ".env.local" 过滤规则/)
+  assert.match(output, /跳过 "link" 符号链接/)
+  assert.match(output, /计划复制 2 个文件，跳过 5 项/)
+  assert.doesNotMatch(output, /hidden/)
+  assert.deepEqual(readdirSync(path('.')), ['src'])
+  run(['--source', 'src', '--out', 'dest'], {}, 0)
+  assert.deepEqual(readdirSync(path('dest')).sort(), ['README.md', 'assets', 'info.ini', 'mod.dll', '中文 目录'])
+  assert.deepEqual(readdirSync(path('dest/中文 目录')), ['config.json'])
+})
+
+test('plan-source rejects conflicts and unsafe options without disclosing roots', t => {
+  const { path } = fixture(t)
+  plan(path, [path('missing')], 1)
+  symlinkSync(path('src'), path('alias'), 'dir')
+  plan(path, [path('alias')], 1)
+  plan(path, ['src', '--push'], 1)
+  plan(path, ['src', '--out', 'dest'], 1)
+  writeFileSync(path('src/INFO.INI'), 'DO_NOT_PRINT')
+  assert.match(plan(path, ['src'], 1), /路径冲突/)
+  if (process.platform === 'linux') {
+    mkdirSync(path('other'))
+    writeFileSync(path('other/CON.txt'), 'DO_NOT_PRINT')
+    assert.match(plan(path, ['other'], 1), /不安全的文件名/)
+  }
+})

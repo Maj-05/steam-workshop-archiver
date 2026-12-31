@@ -35,6 +35,7 @@ function has(name) { return rest.includes(name) }
 function usage() {
   console.log(`Steam Workshop Archiver
 
+  node cli.mjs plan-source <dir>         离线只读预览源文件清单
   node cli.mjs info <URL|ID>              抓取元数据并打印
   node cli.mjs archive <URL|ID> [选项]    归档到本地
 
@@ -97,7 +98,9 @@ function contains(parent, child) {
 const deviceName = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i
 const portableKey = name => name.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC')
 
-async function collectFiles(dir, preview, prefix = '') {
+class SourceNameError extends Error {}
+
+async function collectFiles(dir, preview, prefix = '', skipped) {
   // 每层独立检查文件和目录，预留工具生成的路径。
   const names = new Map()
   if (!prefix) {
@@ -108,27 +111,62 @@ async function collectFiles(dir, preview, prefix = '') {
   const out = []
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${e.name}` : e.name
-    if (excluded.test(e.name) || e.isSymbolicLink()) continue
+    if (excluded.test(e.name) || e.isSymbolicLink()) {
+      skipped?.push({ rel, reason: e.isSymbolicLink() ? '符号链接' : '过滤规则' })
+      continue
+    }
     if (/[\\:<>"|?*\x00-\x1f]|[. ]$/.test(e.name) || deviceName.test(e.name)) {
-      throw new Error('不安全的文件名：' + rel)
+      throw new SourceNameError('不安全的文件名：' + JSON.stringify(rel))
     }
     const key = portableKey(e.name)
     const existing = names.get(key)
     if (existing) {
       const sameType = rel === 'assets' ? e.isDirectory() : e.isFile()
       if (existing !== e.name || !sameType) {
-        throw new Error('归档路径冲突：' + rel + ' 与 ' + existing)
+        throw new SourceNameError('归档路径冲突：' + JSON.stringify(rel) + ' 与 ' + JSON.stringify(existing))
       }
     }
+    if (existing && e.isFile()) {
+      skipped?.push({ rel, reason: '使用工具生成版' })
+      continue
+    }
     names.set(key, e.name)
-    if (e.isDirectory()) out.push(...await collectFiles(join(dir, e.name), preview, rel))
+    if (e.isDirectory()) out.push(...await collectFiles(join(dir, e.name), preview, rel, skipped))
     else if (e.isFile()) out.push({ rel, abs: join(dir, e.name) })
+    else skipped?.push({ rel, reason: '非普通文件' })
   }
   return out
 }
 
+async function planSource() {
+  const [input] = rest
+  if (rest.length !== 1 || !input || input.startsWith('--') || /^[\\/]{2}/.test(input)) {
+    throw new Error('用法：plan-source <本地目录>，不接受其他选项')
+  }
+  const src = resolve(input)
+  const skipped = []
+  let files
+  try {
+    await checkDirectory(src)
+    files = await collectFiles(src, null, '', skipped)
+  } catch (err) {
+    if (err instanceof SourceNameError) throw err
+    throw new Error('无法检查源目录，请确认目录存在、可访问且路径不含符号链接')
+  }
+  for (const { rel } of files) {
+    const risk = /secret|token|password|credential|config|\.env/i.test(rel)
+    console.log('包括', JSON.stringify(rel), risk ? '（请检查是否含敏感信息）' : '')
+  }
+  for (const { rel, reason } of skipped) console.log('跳过', JSON.stringify(rel), reason)
+  console.log(`计划复制 ${files.length} 个文件，跳过 ${skipped.length} 项（跳过的目录不展开）`)
+  console.log('README.md 和 info.ini 由工具生成。离线无法确定 assets 下的预览图名称，归档时会重新检查。')
+  console.log('仅按名称检查，不能保证没有秘密。请在本地审查后再归档。')
+}
+
 async function main() {
   if (!cmd || cmd === '-h' || cmd === '--help') { usage(); return }
+
+  if (cmd === 'plan-source') return planSource()
 
   const input = rest.find(x => !x.startsWith('--')) || rest[0]
   if (!input) { usage(); process.exitCode = 1; return }
@@ -185,7 +223,6 @@ async function main() {
     console.log(`✓ README.md / info.ini`)
 
     for (const f of files) {
-      if (manifest.has(f.rel)) continue
       const dest = join(stage, f.rel)
       await mkdir(dirname(dest), { recursive: true })
       await copyFile(f.abs, dest, constants.COPYFILE_EXCL)
